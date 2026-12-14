@@ -3,7 +3,9 @@ package com.rajat.kill30;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -21,7 +23,6 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.PrimedTnt;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
@@ -38,13 +39,25 @@ public class Kill30Mod implements ModInitializer {
     private static int prepSeconds = 300;
     private static int ticksRemaining = 60 * 20;
 
-    // Tracks remaining prep ticks per player UUID while they are in prep phase
+    // Remaining prep ticks per player UUID (granted only on join/spawn or after death/respawn)
     private static final Map<UUID, Integer> playerPrepTicks = new HashMap<>();
-    // Players whose prep phase has already finished until their inventory becomes empty again
-    private static final Set<UUID> prepCompleted = new HashSet<>();
 
     @Override
     public void onInitialize() {
+        // Grant 300s prep on initial join/spawn
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            if (prepSeconds > 0) {
+                playerPrepTicks.put(handler.player.getUUID(), prepSeconds * 20);
+            }
+        });
+
+        // Grant 300s prep on respawn after dying
+        ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
+            if (!alive && prepSeconds > 0) {
+                playerPrepTicks.put(newPlayer.getUUID(), prepSeconds * 20);
+            }
+        });
+
         ServerTickEvents.END_SERVER_TICK.register(this::onServerTick);
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
@@ -54,7 +67,7 @@ public class Kill30Mod implements ModInitializer {
                     .executes(ctx -> {
                         enabled = true;
                         ticksRemaining = intervalSeconds * 20;
-                        ctx.getSource().sendSuccess(() -> Component.literal("§a[Kill30] Started (" + intervalSeconds + "s interval, " + prepSeconds + "s empty-inv prep, Survival only)."), true);
+                        ctx.getSource().sendSuccess(() -> Component.literal("§a[Kill30] Started (" + intervalSeconds + "s interval, " + prepSeconds + "s spawn/respawn prep, Survival only)."), true);
                         return 1;
                     }))
                 .then(Commands.literal("stop")
@@ -83,9 +96,7 @@ public class Kill30Mod implements ModInitializer {
                     .then(Commands.argument("seconds", IntegerArgumentType.integer(0, 1800))
                         .executes(ctx -> {
                             prepSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
-                            playerPrepTicks.clear();
-                            prepCompleted.clear();
-                            ctx.getSource().sendSuccess(() -> Component.literal("§b[Kill30] Empty-inventory prep time set to " + prepSeconds + "s."), true);
+                            ctx.getSource().sendSuccess(() -> Component.literal("§b[Kill30] Spawn/respawn prep time set to " + prepSeconds + "s."), true);
                             return 1;
                         })))
             );
@@ -106,16 +117,6 @@ public class Kill30Mod implements ModInitializer {
         return result;
     }
 
-    private boolean isInventoryCompletelyEmpty(ServerPlayer player) {
-        Inventory inv = player.getInventory();
-        for (int i = 0; i < inv.getContainerSize(); i++) {
-            if (!inv.getItem(i).isEmpty()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private List<ServerPlayer> getActiveSurvivalTargets(MinecraftServer server) {
         List<ServerPlayer> active = new ArrayList<>();
         for (ServerPlayer player : getSurvivalPlayers(server)) {
@@ -132,34 +133,21 @@ public class Kill30Mod implements ModInitializer {
         List<ServerPlayer> survivalPlayers = getSurvivalPlayers(server);
         if (survivalPlayers.isEmpty()) return;
 
-        // Manage 300s preparation phase for players with empty inventories
+        // Tick down prep timers granted on spawn or respawn (not affected by picking up or storing items)
         for (ServerPlayer player : survivalPlayers) {
             UUID uuid = player.getUUID();
-            boolean emptyInv = isInventoryCompletelyEmpty(player);
-
-            if (emptyInv && !prepCompleted.contains(uuid) && prepSeconds > 0) {
-                int remaining = playerPrepTicks.getOrDefault(uuid, prepSeconds * 20) - 1;
-                if (remaining > 0) {
-                    playerPrepTicks.put(uuid, remaining);
-                    if (remaining % 20 == 0) {
-                        int sec = remaining / 20;
-                        sendActionBar(List.of(player), "§aPrep Time (Empty Inv): §e§l" + sec + "s §7(pick up an item to start early)");
+            Integer prepLeft = playerPrepTicks.get(uuid);
+            if (prepLeft != null) {
+                int nextPrep = prepLeft - 1;
+                if (nextPrep > 0) {
+                    playerPrepTicks.put(uuid, nextPrep);
+                    if (nextPrep % 20 == 0) {
+                        int sec = nextPrep / 20;
+                        sendActionBar(List.of(player), "§aPrep Time Remaining: §e§l" + sec + "s");
                     }
                 } else {
                     playerPrepTicks.remove(uuid);
-                    prepCompleted.add(uuid);
                     sendTitle(List.of(player), "§c§lPREP OVER!", "§eHazards every " + intervalSeconds + "s have started!", 0, 30, 10);
-                }
-            } else if (!emptyInv) {
-                if (playerPrepTicks.remove(uuid) != null) {
-                    sendTitle(List.of(player), "§e§lGAME ON!", "§7Item collected — hazards every " + intervalSeconds + "s!", 0, 25, 10);
-                }
-                prepCompleted.add(uuid);
-            } else if (emptyInv && prepCompleted.contains(uuid)) {
-                // Player died/cleared inventory later -> allow fresh prep phase again
-                prepCompleted.remove(uuid);
-                if (prepSeconds > 0) {
-                    playerPrepTicks.put(uuid, prepSeconds * 20);
                 }
             }
         }
