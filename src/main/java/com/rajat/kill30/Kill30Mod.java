@@ -6,25 +6,29 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.PrimedTnt;
-import net.minecraft.world.entity.projectile.LargeFireball;
+import net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 
 public class Kill30Mod implements ModInitializer {
@@ -72,6 +76,10 @@ public class Kill30Mod implements ModInitializer {
                         })))
             );
         });
+    }
+
+    private Optional<EntityType<?>> entityType(String path) {
+        return BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.fromNamespaceAndPath("minecraft", path));
     }
 
     private List<ServerPlayer> getSurvivalPlayers(MinecraftServer server) {
@@ -145,34 +153,44 @@ public class Kill30Mod implements ModInitializer {
     }
 
     private void spawnPrimedTntNearby(ServerLevel level, BlockPos center) {
-        int ox = randomOffset(2, 4);
-        int oz = randomOffset(2, 4);
-        PrimedTnt tnt = new PrimedTnt(EntityType.TNT, level);
-        tnt.setPos(center.getX() + ox + 0.5, center.getY() + 1.0, center.getZ() + oz + 0.5);
-        tnt.setFuse(60);
-        level.addFreshEntity(tnt);
+        entityType("tnt").ifPresent(type -> {
+            Entity created = type.create(level, EntitySpawnReason.EVENT);
+            if (created instanceof PrimedTnt tnt) {
+                int ox = randomOffset(2, 4);
+                int oz = randomOffset(2, 4);
+                tnt.setPos(center.getX() + ox + 0.5, center.getY() + 1.0, center.getZ() + oz + 0.5);
+                tnt.setFuse(60);
+                level.addFreshEntity(tnt);
+            }
+        });
     }
 
     private void strikeLightningNearby(ServerLevel level, BlockPos center) {
-        int ox = randomOffset(1, 3);
-        int oz = randomOffset(1, 3);
-        BlockPos strikePos = new BlockPos(center.getX() + ox, center.getY(), center.getZ() + oz);
-        EntityType.LIGHTNING_BOLT.spawn(level, strikePos, EntitySpawnReason.EVENT);
+        entityType("lightning_bolt").ifPresent(type -> {
+            int ox = randomOffset(1, 3);
+            int oz = randomOffset(1, 3);
+            BlockPos strikePos = new BlockPos(center.getX() + ox, center.getY(), center.getZ() + oz);
+            type.spawn(level, strikePos, EntitySpawnReason.EVENT);
+        });
     }
 
     private void launchFireballAtPlayer(ServerLevel level, ServerPlayer player) {
-        Vec3 eyePos = player.getEyePosition();
-        int ox = randomOffset(6, 9);
-        int oz = randomOffset(6, 9);
-        double startX = player.getX() + ox;
-        double startY = player.getY() + 5.0;
-        double startZ = player.getZ() + oz;
+        entityType("fireball").ifPresent(type -> {
+            Entity created = type.create(level, EntitySpawnReason.EVENT);
+            if (created instanceof LargeFireball fireball) {
+                Vec3 eyePos = player.getEyePosition();
+                int ox = randomOffset(6, 9);
+                int oz = randomOffset(6, 9);
+                double startX = player.getX() + ox;
+                double startY = player.getY() + 5.0;
+                double startZ = player.getZ() + oz;
 
-        Vec3 dir = new Vec3(eyePos.x - startX, eyePos.y - startY, eyePos.z - startZ).normalize().scale(0.65);
-        LargeFireball fireball = new LargeFireball(EntityType.FIREBALL, level);
-        fireball.setPos(startX, startY, startZ);
-        fireball.setDeltaMovement(dir);
-        level.addFreshEntity(fireball);
+                Vec3 dir = new Vec3(eyePos.x - startX, eyePos.y - startY, eyePos.z - startZ).normalize().scale(0.65);
+                fireball.setPos(startX, startY, startZ);
+                fireball.setDeltaMovement(dir);
+                level.addFreshEntity(fireball);
+            }
+        });
     }
 
     private void spawnSandOrGravelDrop(ServerLevel level, BlockPos center) {
@@ -204,13 +222,15 @@ public class Kill30Mod implements ModInitializer {
     }
 
     private void spawnHostileMobsNearby(ServerLevel level, BlockPos center) {
-        for (int i = 0; i < 2; i++) {
-            int ox = randomOffset(3, 5);
-            int oz = randomOffset(3, 5);
-            BlockPos spawnPos = new BlockPos(center.getX() + ox, center.getY(), center.getZ() + oz);
-            var mobType = RANDOM.nextBoolean() ? EntityType.ZOMBIE : EntityType.SPIDER;
-            mobType.spawn(level, spawnPos, EntitySpawnReason.EVENT);
-        }
+        String mobId = RANDOM.nextBoolean() ? "zombie" : "spider";
+        entityType(mobId).ifPresent(type -> {
+            for (int i = 0; i < 2; i++) {
+                int ox = randomOffset(3, 5);
+                int oz = randomOffset(3, 5);
+                BlockPos spawnPos = new BlockPos(center.getX() + ox, center.getY(), center.getZ() + oz);
+                type.spawn(level, spawnPos, EntitySpawnReason.EVENT);
+            }
+        });
     }
 
     private int randomOffset(int minAbs, int maxAbs) {
