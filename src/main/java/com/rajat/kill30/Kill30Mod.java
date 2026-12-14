@@ -21,23 +21,27 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
-import java.util.Random;
+import java.util.*;
 
 public class Kill30Mod implements ModInitializer {
 
     private static final Random RANDOM = new Random();
 
     private static boolean enabled = true;
-    private static int intervalSeconds = 30;
-    private static int ticksRemaining = 30 * 20;
+    private static int intervalSeconds = 60;
+    private static int prepSeconds = 300;
+    private static int ticksRemaining = 60 * 20;
+
+    // Tracks remaining prep ticks per player UUID while they are in prep phase
+    private static final Map<UUID, Integer> playerPrepTicks = new HashMap<>();
+    // Players whose prep phase has already finished until their inventory becomes empty again
+    private static final Set<UUID> prepCompleted = new HashSet<>();
 
     @Override
     public void onInitialize() {
@@ -50,7 +54,7 @@ public class Kill30Mod implements ModInitializer {
                     .executes(ctx -> {
                         enabled = true;
                         ticksRemaining = intervalSeconds * 20;
-                        ctx.getSource().sendSuccess(() -> Component.literal("§a[Kill30] Started (" + intervalSeconds + "s, Survival only)."), true);
+                        ctx.getSource().sendSuccess(() -> Component.literal("§a[Kill30] Started (" + intervalSeconds + "s interval, " + prepSeconds + "s empty-inv prep, Survival only)."), true);
                         return 1;
                     }))
                 .then(Commands.literal("stop")
@@ -61,17 +65,27 @@ public class Kill30Mod implements ModInitializer {
                     }))
                 .then(Commands.literal("now")
                     .executes(ctx -> {
-                        triggerRandomHazard(ctx.getSource().getServer());
+                        List<ServerPlayer> activeTargets = getActiveSurvivalTargets(ctx.getSource().getServer());
+                        triggerRandomHazard(activeTargets);
                         ticksRemaining = intervalSeconds * 20;
-                        ctx.getSource().sendSuccess(() -> Component.literal("§e[Kill30] Triggered random hazard on Survival players!"), true);
+                        ctx.getSource().sendSuccess(() -> Component.literal("§e[Kill30] Triggered random hazard on active Survival players!"), true);
                         return 1;
                     }))
                 .then(Commands.literal("interval")
-                    .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 300))
+                    .then(Commands.argument("seconds", IntegerArgumentType.integer(5, 600))
                         .executes(ctx -> {
                             intervalSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
                             ticksRemaining = intervalSeconds * 20;
-                            ctx.getSource().sendSuccess(() -> Component.literal("§b[Kill30] Interval set to " + intervalSeconds + "s."), true);
+                            ctx.getSource().sendSuccess(() -> Component.literal("§b[Kill30] Hazard interval set to " + intervalSeconds + "s."), true);
+                            return 1;
+                        })))
+                .then(Commands.literal("preptime")
+                    .then(Commands.argument("seconds", IntegerArgumentType.integer(0, 1800))
+                        .executes(ctx -> {
+                            prepSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
+                            playerPrepTicks.clear();
+                            prepCompleted.clear();
+                            ctx.getSource().sendSuccess(() -> Component.literal("§b[Kill30] Empty-inventory prep time set to " + prepSeconds + "s."), true);
                             return 1;
                         })))
             );
@@ -92,36 +106,93 @@ public class Kill30Mod implements ModInitializer {
         return result;
     }
 
+    private boolean isInventoryCompletelyEmpty(ServerPlayer player) {
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            if (!inv.getItem(i).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private List<ServerPlayer> getActiveSurvivalTargets(MinecraftServer server) {
+        List<ServerPlayer> active = new ArrayList<>();
+        for (ServerPlayer player : getSurvivalPlayers(server)) {
+            if (!playerPrepTicks.containsKey(player.getUUID())) {
+                active.add(player);
+            }
+        }
+        return active;
+    }
+
     private void onServerTick(MinecraftServer server) {
         if (!enabled) return;
 
         List<ServerPlayer> survivalPlayers = getSurvivalPlayers(server);
         if (survivalPlayers.isEmpty()) return;
 
+        // Manage 300s preparation phase for players with empty inventories
+        for (ServerPlayer player : survivalPlayers) {
+            UUID uuid = player.getUUID();
+            boolean emptyInv = isInventoryCompletelyEmpty(player);
+
+            if (emptyInv && !prepCompleted.contains(uuid) && prepSeconds > 0) {
+                int remaining = playerPrepTicks.getOrDefault(uuid, prepSeconds * 20) - 1;
+                if (remaining > 0) {
+                    playerPrepTicks.put(uuid, remaining);
+                    if (remaining % 20 == 0) {
+                        int sec = remaining / 20;
+                        sendActionBar(List.of(player), "§aPrep Time (Empty Inv): §e§l" + sec + "s §7(pick up an item to start early)");
+                    }
+                } else {
+                    playerPrepTicks.remove(uuid);
+                    prepCompleted.add(uuid);
+                    sendTitle(List.of(player), "§c§lPREP OVER!", "§eHazards every " + intervalSeconds + "s have started!", 0, 30, 10);
+                }
+            } else if (!emptyInv) {
+                if (playerPrepTicks.remove(uuid) != null) {
+                    sendTitle(List.of(player), "§e§lGAME ON!", "§7Item collected — hazards every " + intervalSeconds + "s!", 0, 25, 10);
+                }
+                prepCompleted.add(uuid);
+            } else if (emptyInv && prepCompleted.contains(uuid)) {
+                // Player died/cleared inventory later -> allow fresh prep phase again
+                prepCompleted.remove(uuid);
+                if (prepSeconds > 0) {
+                    playerPrepTicks.put(uuid, prepSeconds * 20);
+                }
+            }
+        }
+
+        List<ServerPlayer> activeTargets = getActiveSurvivalTargets(server);
+        if (activeTargets.isEmpty()) {
+            ticksRemaining = intervalSeconds * 20;
+            return;
+        }
+
         ticksRemaining--;
 
         if (ticksRemaining % 20 == 0 && ticksRemaining > 0) {
             int secLeft = ticksRemaining / 20;
-            if (secLeft <= 5 || secLeft == 10 || secLeft == 15) {
-                sendActionBar(survivalPlayers, "§cNext survival hazard in §e§l" + secLeft + "s");
+            if (secLeft <= 5 || secLeft == 10 || secLeft == 30 || secLeft == 60) {
+                sendActionBar(activeTargets, "§cNext survival hazard in §e§l" + secLeft + "s");
             }
             if (secLeft <= 3) {
-                sendTitle(survivalPlayers, "§c§l" + secLeft, "§7Something is coming...", 0, 22, 0);
-                playSound(survivalPlayers, SoundEvents.NOTE_BLOCK_PLING.value(), 0.8f, 1.4f);
+                sendTitle(activeTargets, "§c§l" + secLeft, "§7Something is coming...", 0, 22, 0);
+                playSound(activeTargets, SoundEvents.NOTE_BLOCK_PLING.value(), 0.8f, 1.4f);
             }
         }
 
         if (ticksRemaining <= 0) {
-            triggerRandomHazard(server);
+            triggerRandomHazard(activeTargets);
             ticksRemaining = intervalSeconds * 20;
         }
     }
 
-    private void triggerRandomHazard(MinecraftServer server) {
-        List<ServerPlayer> survivalPlayers = getSurvivalPlayers(server);
-        if (survivalPlayers.isEmpty()) return;
+    private void triggerRandomHazard(List<ServerPlayer> targets) {
+        if (targets.isEmpty()) return;
 
-        for (ServerPlayer player : survivalPlayers) {
+        for (ServerPlayer player : targets) {
             ServerLevel level = player.level();
             int roll = RANDOM.nextInt(7);
 
@@ -138,7 +209,7 @@ public class Kill30Mod implements ModInitializer {
             playSound(List.of(player), SoundEvents.WITHER_SPAWN, 0.5f, 1.2f);
         }
 
-        sendTitle(survivalPlayers, "§4§lWATCH OUT!", "§cThe game just tried to get you!", 0, 30, 10);
+        sendTitle(targets, "§4§lWATCH OUT!", "§cThe game just tried to get you!", 0, 30, 10);
     }
 
     private void spawnAnvilBurst(ServerLevel level, BlockPos center) {
