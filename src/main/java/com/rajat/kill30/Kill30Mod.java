@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
@@ -24,6 +25,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball;
@@ -110,8 +112,9 @@ public class Kill30Mod implements ModInitializer {
         return BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.fromNamespaceAndPath("minecraft", path));
     }
 
-    private Optional<MobEffect> mobEffect(String path) {
-        return BuiltInRegistries.MOB_EFFECT.getOptional(Identifier.fromNamespaceAndPath("minecraft", path));
+    private Optional<Holder<MobEffect>> mobEffectHolder(String path) {
+        return BuiltInRegistries.MOB_EFFECT.getOptional(Identifier.fromNamespaceAndPath("minecraft", path))
+            .map(BuiltInRegistries.MOB_EFFECT::wrapAsHolder);
     }
 
     private List<ServerPlayer> getSurvivalPlayers(MinecraftServer server) {
@@ -229,7 +232,6 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 1. Anvil Rain
     private void spawnAnvilBurst(ServerLevel level, BlockPos center) {
         for (int i = 0; i < 4; i++) {
             int ox = randomOffset(2, 4);
@@ -241,7 +243,6 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 2 & 30. Primed TNT (Single or Triple)
     private void spawnPrimedTntNearby(ServerLevel level, BlockPos center, int count, int fuseTicks) {
         entityType("tnt").ifPresent(type -> {
             for (int i = 0; i < count; i++) {
@@ -257,7 +258,6 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 3. Lightning Strike
     private void strikeLightningNearby(ServerLevel level, BlockPos center) {
         entityType("lightning_bolt").ifPresent(type -> {
             int ox = randomOffset(1, 3);
@@ -267,7 +267,6 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 4. Ghast Fireball
     private void launchFireballAtPlayer(ServerLevel level, ServerPlayer player) {
         entityType("fireball").ifPresent(type -> {
             Entity created = type.create(level, EntitySpawnReason.EVENT);
@@ -287,7 +286,6 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 5. Sand or Gravel Drop
     private void spawnSandOrGravelDrop(ServerLevel level, BlockPos center) {
         BlockState blockState = RANDOM.nextBoolean() ? Blocks.SAND.defaultBlockState() : Blocks.GRAVEL.defaultBlockState();
         for (int dx = -2; dx <= 2; dx++) {
@@ -301,7 +299,6 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 6. Fire Ring
     private void createFireRing(ServerLevel level, BlockPos center) {
         int[][] offsets = {
             {2, 0}, {-2, 0}, {0, 2}, {0, -2},
@@ -317,7 +314,6 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 7, 12, 14, 15, 19, 20, 23, 25, 26. Generic Mob Spawner
     private void spawnMobPair(ServerLevel level, BlockPos center, String mobId, int count) {
         entityType(mobId).ifPresent(type -> {
             for (int i = 0; i < count; i++) {
@@ -329,24 +325,24 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 8. Charged Creeper
     private void spawnChargedCreeperNearby(ServerLevel level, BlockPos center) {
-        entityType("creeper").ifPresent(type -> {
+        entityType("creeper").ifPresent(creeperType -> {
             int ox = randomOffset(3, 5);
             int oz = randomOffset(3, 5);
             BlockPos spawnPos = new BlockPos(center.getX() + ox, center.getY(), center.getZ() + oz);
-            Entity created = type.spawn(level, spawnPos, EntitySpawnReason.EVENT);
+            Entity created = creeperType.spawn(level, spawnPos, EntitySpawnReason.EVENT);
             if (created instanceof Creeper creeper) {
-                Entity bolt = EntityType.LIGHTNING_BOLT.create(level, EntitySpawnReason.EVENT);
-                if (bolt != null) {
-                    creeper.thunderHit(level, (net.minecraft.world.entity.LightningBolt) bolt);
-                    creeper.clearFire();
-                }
+                entityType("lightning_bolt").ifPresent(boltType -> {
+                    Entity bolt = boltType.create(level, EntitySpawnReason.EVENT);
+                    if (bolt instanceof LightningBolt lightningBolt) {
+                        creeper.thunderHit(level, lightningBolt);
+                        creeper.clearFire();
+                    }
+                });
             }
         });
     }
 
-    // 9 & 27. Projectile Volley (Arrows or Knockback Snowballs)
     private void shootProjectileVolley(ServerLevel level, ServerPlayer player, String projectileId, int count, double speed) {
         entityType(projectileId).ifPresent(type -> {
             Vec3 target = player.getEyePosition();
@@ -368,7 +364,6 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 10 & 29. Cobweb or Berry Bush Trap
     private void placeBlockTrap(ServerLevel level, BlockPos center, BlockState state) {
         int[][] offsets = {
             {1, 0}, {-1, 0}, {0, 1}, {0, -1},
@@ -382,7 +377,6 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 11. Random Hex Debuff
     private void applyRandomDebuff(ServerPlayer player) {
         String[] effects = {"poison", "slowness", "blindness", "hunger"};
         String chosen = effects[RANDOM.nextInt(effects.length)];
@@ -390,7 +384,6 @@ public class Kill30Mod implements ModInitializer {
         applySpecificEffect(player, chosen, duration, 0);
     }
 
-    // 13. Lava Pocket (3-4 blocks away so player has time to dodge)
     private void placeLavaPocket(ServerLevel level, BlockPos center) {
         int ox = randomOffset(3, 4);
         int oz = randomOffset(3, 4);
@@ -400,21 +393,17 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 16. Sky Launch
     private void launchPlayerUpward(ServerPlayer player) {
         Vec3 cur = player.getDeltaMovement();
         player.setDeltaMovement(cur.x, 1.35, cur.z);
-        player.hurtMarked = true;
     }
 
-    // 17. Specific Mob Effect Helper
     private void applySpecificEffect(ServerPlayer player, String effectId, int durationTicks, int amplifier) {
-        mobEffect(effectId).ifPresent(effect ->
-            player.addEffect(new MobEffectInstance(effect, durationTicks, amplifier, false, true))
+        mobEffectHolder(effectId).ifPresent(holder ->
+            player.addEffect(new MobEffectInstance(holder, durationTicks, amplifier, false, true))
         );
     }
 
-    // 18. Magma Floor Patch
     private void corruptFloorToMagma(ServerLevel level, BlockPos center) {
         for (int dx = -2; dx <= 2; dx++) {
             for (int dz = -2; dz <= 2; dz++) {
@@ -427,7 +416,6 @@ public class Kill30Mod implements ModInitializer {
         }
     }
 
-    // 21. TNT Minecart Drop
     private void spawnTntMinecartNearby(ServerLevel level, BlockPos center) {
         entityType("tnt_minecart").ifPresent(type -> {
             int ox = randomOffset(3, 5);
@@ -437,13 +425,11 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 22. Sudden Exhaustion (Mining Fatigue + Weakness)
     private void applyFatigueAndWeakness(ServerPlayer player) {
         applySpecificEffect(player, "mining_fatigue", 10 * 20, 1);
         applySpecificEffect(player, "weakness", 10 * 20, 0);
     }
 
-    // 24. Phantoms Above
     private void spawnPhantomsAbove(ServerLevel level, BlockPos center) {
         entityType("phantom").ifPresent(type -> {
             for (int i = 0; i < 2; i++) {
@@ -455,7 +441,6 @@ public class Kill30Mod implements ModInitializer {
         });
     }
 
-    // 28. Random Short Teleport
     private void randomShortTeleport(ServerLevel level, ServerPlayer player) {
         BlockPos origin = player.blockPosition();
         for (int attempt = 0; attempt < 10; attempt++) {
