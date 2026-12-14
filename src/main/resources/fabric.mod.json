@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "kill30",
+  "version": "${version}",
+  "name": "30 Second Killer",
+  "description": "Every 30 seconds triggers a random hazard against Survival players only.",
+  "authors": ["Rajat"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.rajat.kill30.Kill30Mod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.4",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
